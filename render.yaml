@@ -8,29 +8,24 @@ services:
   - type: web
     name: repomind-backend
     runtime: docker
+    plan: free
+    region: singapore
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
     healthCheckPath: /health
     envVars:
       - key: GROQ_API_KEY
         sync: false # set in the Render dashboard, never commit secrets
-      - key: QDRANT_URL
-        sync: false # optional: Qdrant Cloud URL (free tier works)
-      - key: QDRANT_API_KEY
-        sync: false # optional: Qdrant Cloud API key
       - key: FRONTEND_ORIGIN
         sync: false # deployed frontend URL, set after frontend service exists
-    # DEFAULT persistence: Qdrant Cloud via QDRANT_URL/QDRANT_API_KEY above
-    # (free tier). Paid alternative — uncomment to keep embedded Qdrant on a
-    # persistent disk instead (and then leave QDRANT_URL blank):
-    # disk:
-    #   name: repomind-data
-    #   mountPath: /app/vector_db
-    #   sizeGB: 1
+    # Vector storage: embedded Qdrant inside the container (free demo).
+    # Data may be lost on redeploy/restart; click Analyze again after restart.
+    # For permanent storage later, enable Qdrant Cloud or a paid disk.
 
   - type: web
     name: repomind-frontend
     runtime: static
+    plan: free
     buildCommand: cd frontend && npm ci && npm run build
     staticPublishPath: ./frontend/dist
     envVars:
