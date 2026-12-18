@@ -1,0 +1,42 @@
+# RepoMind AI — Render Blueprint (template, review before applying)
+# Docs: https://render.com/docs/blueprint-spec
+#
+# Deploy order tip: create the backend first, copy its URL, then set
+# VITE_API_BASE on the frontend service to that URL and redeploy the frontend
+# (Vite bakes env vars in at build time).
+services:
+  - type: web
+    name: repomind-backend
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /health
+    envVars:
+      - key: GROQ_API_KEY
+        sync: false # set in the Render dashboard, never commit secrets
+      - key: QDRANT_URL
+        sync: false # optional: Qdrant Cloud URL (free tier works)
+      - key: QDRANT_API_KEY
+        sync: false # optional: Qdrant Cloud API key
+      - key: FRONTEND_ORIGIN
+        sync: false # deployed frontend URL, set after frontend service exists
+    # DEFAULT persistence: Qdrant Cloud via QDRANT_URL/QDRANT_API_KEY above
+    # (free tier). Paid alternative — uncomment to keep embedded Qdrant on a
+    # persistent disk instead (and then leave QDRANT_URL blank):
+    # disk:
+    #   name: repomind-data
+    #   mountPath: /app/vector_db
+    #   sizeGB: 1
+
+  - type: web
+    name: repomind-frontend
+    runtime: static
+    buildCommand: cd frontend && npm ci && npm run build
+    staticPublishPath: ./frontend/dist
+    envVars:
+      - key: VITE_API_BASE
+        sync: false # e.g. https://repomind-backend.onrender.com
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

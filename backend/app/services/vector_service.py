@@ -1,3 +1,5 @@
+import os
+
 from qdrant_client import QdrantClient
 from uuid import uuid4
 from qdrant_client.models import (
@@ -19,9 +21,17 @@ class VectorService:
         # QDRANT CLIENT
         # ==================================================
 
-        self.client = QdrantClient(
-            path="vector_db"
-        )
+        qdrant_url = os.getenv("QDRANT_URL")
+
+        if qdrant_url:
+            self.client = QdrantClient(
+                url=qdrant_url,
+                api_key=os.getenv("QDRANT_API_KEY"),
+            )
+        else:
+            self.client = QdrantClient(
+                path=os.getenv("QDRANT_PATH", "vector_db")
+            )
 
         # ==================================================
         # COLLECTION CONFIGURATION

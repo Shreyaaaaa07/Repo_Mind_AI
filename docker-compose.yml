@@ -1,0 +1,37 @@
+# RepoMind AI — local full-stack demo with Docker
+# Usage:  docker compose up --build
+# Frontend: http://localhost:5173   Backend: http://localhost:8000/health
+#
+# Persistence: Qdrant vectors and cloned repositories live in named volumes,
+# so they survive `docker compose down`. For serverless/cloud Qdrant instead,
+# set QDRANT_URL + QDRANT_API_KEY on the backend service (see DEPLOYMENT.md).
+services:
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      # Embedded Qdrant inside the container, stored on the volume below.
+      # Remove/override these when using Qdrant Cloud.
+      QDRANT_PATH: /app/vector_db
+    volumes:
+      - qdrant_data:/app/vector_db
+      - backend_repositories:/app/repositories
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Browser runs on your machine, so it must call the published port.
+        VITE_API_BASE: http://127.0.0.1:8000
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+
+volumes:
+  qdrant_data:
+  backend_repositories:

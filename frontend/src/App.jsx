@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 
-const API_BASE = "http://127.0.0.1:8000";
+const API_BASE = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
 const HISTORY_KEY = "repomind_repository_history";
 
 function App() {
@@ -44,15 +44,16 @@ function App() {
   const [searchLoading, setSearchLoading] = useState(false);
 
   const [question, setQuestion] = useState("");
-  const [aiAnswer, setAiAnswer] = useState("");
-  const [aiSources, setAiSources] = useState([]);
   const [aiLoading, setAiLoading] = useState(false);
+  const [chatMessages, setChatMessages] = useState([]);
+  const [highlightLines, setHighlightLines] = useState(null);
 
   const [codeAnalysisLoading, setCodeAnalysisLoading] = useState(false);
   const [bugAnalysis, setBugAnalysis] = useState(null);
   const [bugAnalysisError, setBugAnalysisError] = useState("");
   const [refactorAnalysis, setRefactorAnalysis] = useState(null);
   const [refactorAnalysisError, setRefactorAnalysisError] = useState("");
+  const [backendStatus, setBackendStatus] = useState("checking");
 
   useEffect(() => {
     try {
@@ -65,6 +66,35 @@ function App() {
   useEffect(() => {
     window.history.scrollRestoration = "manual";
     window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+  }, []);
+
+  // Real backend connectivity: ping the existing root route, then re-check.
+  useEffect(() => {
+    let cancelled = false;
+
+    const checkBackend = async () => {
+      try {
+        const response = await fetch(`${API_BASE}/health`, { cache: "no-store" });
+        const data = await response.json().catch(() => ({}));
+        if (!cancelled) {
+          setBackendStatus(
+            response.ok && data.success ? "connected" : "disconnected"
+          );
+        }
+      } catch {
+        if (!cancelled) {
+          setBackendStatus("disconnected");
+        }
+      }
+    };
+
+    checkBackend();
+    const timer = setInterval(checkBackend, 20000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, []);
 
   const saveToHistory = ({ url, repositoryName, path, statistics: repoStatistics, files: repoFiles }) => {
@@ -114,8 +144,8 @@ function App() {
     setFileError("");
     setSearchResults([]);
     setSearchAnswer("");
-    setAiAnswer("");
-    setAiSources([]);
+    setChatMessages([]);
+    setHighlightLines(null);
     setBugAnalysis(null);
     setBugAnalysisError("");
     setRefactorAnalysis(null);
@@ -136,8 +166,8 @@ function App() {
     setSearchResults([]);
     setSearchAnswer("");
     setQuestion("");
-    setAiAnswer("");
-    setAiSources([]);
+    setChatMessages([]);
+    setHighlightLines(null);
     setBugAnalysis(null);
     setBugAnalysisError("");
     setRefactorAnalysis(null);
@@ -729,11 +759,16 @@ function App() {
   // OPEN FILE
   // ============================================================
 
-  const openFile = async (file) => {
+  const openFile = async (file, focusLines = null) => {
     if (!file?.file) {
       return;
     }
 
+    setHighlightLines(
+      focusLines && focusLines.start > 0
+        ? { start: focusLines.start, end: focusLines.end || focusLines.start }
+        : null
+    );
     setActiveView("files");
     setSelectedFile(file);
 
@@ -747,6 +782,7 @@ function App() {
       return;
     }
 
+    setHighlightLines(null);
     setSelectedFile(file);
     await loadFileContent(file.file);
   };
@@ -756,6 +792,7 @@ function App() {
       return;
     }
 
+    setHighlightLines(null);
     setSelectedFile(file);
     setBugAnalysis(null);
     setBugAnalysisError("");
@@ -768,6 +805,7 @@ function App() {
       return;
     }
 
+    setHighlightLines(null);
     setSelectedFile(file);
     setRefactorAnalysis(null);
     setRefactorAnalysisError("");
@@ -872,9 +910,11 @@ function App() {
     }
 
     setAiLoading(true);
-    setAiAnswer("");
-    setAiSources([]);
     setError("");
+    setChatMessages((previous) => [
+      ...previous,
+      { role: "user", text: query, sources: [] },
+    ]);
 
     try {
       const response =
@@ -915,17 +955,14 @@ function App() {
         );
       }
 
-      setAiAnswer(
-        data.answer || ""
-      );
-
-      setAiSources(
-        Array.isArray(
-          data.sources
-        )
-          ? data.sources
-          : []
-      );
+      setChatMessages((previous) => [
+        ...previous,
+        {
+          role: "assistant",
+          text: data.answer || "",
+          sources: Array.isArray(data.sources) ? data.sources : [],
+        },
+      ]);
 
     } catch (err) {
       console.error(
@@ -971,7 +1008,7 @@ function App() {
 
       try {
         response = await fetch(`${API_BASE}/repository/${analysisType}`, request);
-      } catch (firstError) {
+      } catch {
         await new Promise((resolve) => setTimeout(resolve, 500));
         response = await fetch(`${API_BASE}/repository/${analysisType}`, request);
       }
@@ -1190,11 +1227,23 @@ function App() {
             <span className="landing-nav-active">⌂ Home</span>
           </nav>
 
-          <div className="status landing-status">
+          <div
+            className={`status landing-status${
+              backendStatus === "disconnected" ? " status-offline" : ""
+            }`}
+          >
 
-            <span className="status-dot"></span>
+            <span
+              className={`status-dot${
+                backendStatus === "checking" ? " status-checking" : ""
+              }`}
+            ></span>
 
-            Backend Connected
+            {backendStatus === "connected"
+              ? "Backend Connected"
+              : backendStatus === "checking"
+                ? "Connecting…"
+                : "Backend Offline"}
 
           </div>
 
@@ -1288,38 +1337,27 @@ function App() {
                 }
                 disabled={loading}
               >
-                {loading
-                  ? "Analyzing Repository..."
-                  : "Analyze Repository →"}
+                {loading ? (
+                  <>
+                    <span className="button-spinner" aria-hidden="true"></span>
+                    Analyzing Repository...
+                  </>
+                ) : (
+                  "Analyze Repository →"
+                )}
               </button>
 
             </div>
-
-            <div className="landing-steps">
-              <div><b>◉</b><strong>1. Clone</strong><small>Fetch repository from GitHub</small></div>
-              <span>→</span>
-              <div><b>‹/›</b><strong>2. Analyze</strong><small>Parse, index and understand</small></div>
-              <span>→</span>
-              <div><b>✦</b><strong>3. Understand</strong><small>Get AI-powered insights</small></div>
-            </div>
-
-            <div className="landing-feature-grid">
-              <div><b>♧</b><strong>AST Analysis</strong><small>Deep code structure understanding using AST.</small></div>
-              <div><b>⌕</b><strong>Semantic Search</strong><small>Find relevant code using natural language.</small></div>
-              <div><b>✦</b><strong>Code Intelligence</strong><small>Get answers about your codebase.</small></div>
-              <div><b>▤</b><strong>Dependency Mapping</strong><small>Visualize and understand project dependencies.</small></div>
-              <div><b>✧</b><strong>AI Understanding</strong><small>Get refactoring suggestions and better code.</small></div>
-            </div>
-
-            {/* ==================================================
-                MESSAGE
-            ================================================== */}
 
             {message && (
               <div className="success-card">
 
                 <div className="alert-icon">
-                  ✓
+                  {loading ? (
+                    <span className="button-spinner" aria-hidden="true"></span>
+                  ) : (
+                    "✓"
+                  )}
                 </div>
 
                 <div>
@@ -1336,10 +1374,6 @@ function App() {
 
               </div>
             )}
-
-            {/* ==================================================
-                ERROR
-            ================================================== */}
 
             {error && (
               <div className="error-card">
@@ -1362,6 +1396,22 @@ function App() {
 
               </div>
             )}
+
+            <div className="landing-steps">
+              <div><b>◉</b><strong>1. Clone</strong><small>Fetch repository from GitHub</small></div>
+              <span>→</span>
+              <div><b>‹/›</b><strong>2. Analyze</strong><small>Parse, index and understand</small></div>
+              <span>→</span>
+              <div><b>✦</b><strong>3. Understand</strong><small>Get AI-powered insights</small></div>
+            </div>
+
+            <div className="landing-feature-grid">
+              <div><b>♧</b><strong>AST Analysis</strong><small>Deep code structure understanding using AST.</small></div>
+              <div><b>⌕</b><strong>Semantic Search</strong><small>Find relevant code using natural language.</small></div>
+              <div><b>✦</b><strong>Code Intelligence</strong><small>Get answers about your codebase.</small></div>
+              <div><b>▤</b><strong>Dependency Mapping</strong><small>Visualize and understand project dependencies.</small></div>
+              <div><b>✧</b><strong>AI Understanding</strong><small>Get refactoring suggestions and better code.</small></div>
+            </div>
 
             {/* ==================================================
                 FEATURES
@@ -1555,11 +1605,23 @@ function App() {
             {repository}
           </div>
 
-          <div className="status">
+          <div
+            className={`status${
+              backendStatus === "disconnected" ? " status-offline" : ""
+            }`}
+          >
 
-            <span className="status-dot"></span>
+            <span
+              className={`status-dot${
+                backendStatus === "checking" ? " status-checking" : ""
+              }`}
+            ></span>
 
-            Repository Ready
+            {backendStatus === "connected"
+              ? "Repository Ready"
+              : backendStatus === "checking"
+                ? "Checking backend…"
+                : "Backend Offline"}
 
           </div>
 
@@ -1968,6 +2030,10 @@ function App() {
               onAsk={() =>
                 navigate("ask")
               }
+              onAskQuestion={(suggestedQuestion) => {
+                setQuestion(suggestedQuestion);
+                navigate("ask");
+              }}
               history={history}
               onOpenHistory={openHistoryRepository}
               formatHistoryDate={formatHistoryDate}
@@ -2003,6 +2069,9 @@ function App() {
               }
               fileError={
                 fileError
+              }
+              highlightLines={
+                highlightLines
               }
             />
           )}
@@ -2057,11 +2126,8 @@ function App() {
               setQuestion={
                 setQuestion
               }
-              answer={
-                aiAnswer
-              }
-              sources={
-                aiSources
+              messages={
+                chatMessages
               }
               loading={
                 aiLoading
@@ -2125,6 +2191,12 @@ function App() {
               onSelectFile={
                 openFileInExplanation
               }
+              onAskAboutFile={(file) => {
+                setQuestion(
+                  `Explain what ${getFileDisplayPath(file?.file).name} does and how it fits into this repository.`
+                );
+                navigate("ask");
+              }}
             />
           )}
 
@@ -2148,7 +2220,6 @@ function App() {
               type="bugs"
               files={files}
               selectedFile={selectedFile}
-              onOpenFile={openFile}
               onSelectFile={openFileForBugDetection}
               fileContent={fileContent}
               fileLoading={fileLoading}
@@ -2165,7 +2236,6 @@ function App() {
               type="refactor"
               files={files}
               selectedFile={selectedFile}
-              onOpenFile={openFile}
               onSelectFile={openFileForRefactor}
               fileContent={fileContent}
               fileLoading={fileLoading}
@@ -2216,6 +2286,124 @@ function App() {
       </footer>
 
     </div>
+  );
+}
+
+// ============================================================
+// FORMATTED ANSWER (safe, dependency-free mini markdown)
+// ============================================================
+
+function renderInlineText(text) {
+  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, index) => {
+    if (part.startsWith("**") && part.endsWith("**")) {
+      return <strong key={index}>{part.slice(2, -2)}</strong>;
+    }
+
+    if (part.startsWith("`") && part.endsWith("`")) {
+      return (
+        <code className="formatted-inline-code" key={index}>
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+
+    return <span key={index}>{part}</span>;
+  });
+}
+
+function FormattedAnswer({ text = "" }) {
+  const blocks = String(text).split(/```/);
+
+  return (
+    <div className="formatted-answer">
+      {blocks.map((block, blockIndex) => {
+        if (blockIndex % 2 === 1) {
+          const firstNewline = block.indexOf("\n");
+          const language =
+            firstNewline > 0 ? block.slice(0, firstNewline).trim() : "";
+          const code =
+            firstNewline > 0 ? block.slice(firstNewline + 1) : block;
+
+          return (
+            <pre className="formatted-code" key={blockIndex}>
+              {language && (
+                <span className="formatted-code-lang">{language}</span>
+              )}
+              <code>{code.trim()}</code>
+            </pre>
+          );
+        }
+
+        return block.split(/\n{2,}/).map((paragraph, paragraphIndex) => {
+          const trimmed = paragraph.trim();
+          if (!trimmed) return null;
+
+          const key = `${blockIndex}-${paragraphIndex}`;
+
+          if (trimmed.startsWith("### ")) {
+            return <h4 key={key}>{renderInlineText(trimmed.slice(4))}</h4>;
+          }
+
+          if (trimmed.startsWith("## ")) {
+            return <h3 key={key}>{renderInlineText(trimmed.slice(3))}</h3>;
+          }
+
+          if (trimmed.startsWith("# ")) {
+            return <h3 key={key}>{renderInlineText(trimmed.slice(2))}</h3>;
+          }
+
+          const lines = trimmed.split("\n");
+
+          if (
+            lines.length > 1 &&
+            lines.every((line) => /^\s*[-*]\s+/.test(line))
+          ) {
+            return (
+              <ul key={key}>
+                {lines.map((line, lineIndex) => (
+                  <li key={lineIndex}>
+                    {renderInlineText(line.replace(/^\s*[-*]\s+/, ""))}
+                  </li>
+                ))}
+              </ul>
+            );
+          }
+
+          return <p key={key}>{renderInlineText(trimmed)}</p>;
+        });
+      })}
+    </div>
+  );
+}
+
+// ============================================================
+// COPY BUTTON
+// ============================================================
+
+function CopyButton({ text = "", label = "Copy" }) {
+  const [copied, setCopied] = useState(false);
+
+  const copyText = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      return;
+    }
+
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
+  };
+
+  return (
+    <button
+      type="button"
+      className="copy-button"
+      onClick={copyText}
+      disabled={!text || copied}
+      aria-label={label}
+    >
+      {copied ? "Copied ✓" : label}
+    </button>
   );
 }
 
@@ -2272,11 +2460,30 @@ function Overview({
   onFiles,
   onSearch,
   onAsk,
+  onAskQuestion,
   history,
   onOpenHistory,
   formatHistoryDate,
   onOpenFile
 }) {
+  const healthChecks = [
+    { label: "AST Analysis Complete", done: (statistics?.source_files || 0) > 0 },
+    { label: "Code Entities Indexed", done: totalEntities > 0 },
+    { label: "Semantic Index Ready", done: vectorCount > 0 },
+    { label: "Dependency Mapping Complete", done: (statistics?.imports || 0) > 0 },
+  ];
+  const healthPercent = Math.round(
+    (healthChecks.filter((check) => check.done).length / healthChecks.length) * 100
+  );
+  const suggestedQuestions = [
+    "What does this project do?",
+    `Where is the entry point of ${repository}?`,
+    languageList[0]
+      ? `Explain the ${languageList[0][0]} code in this repository`
+      : "Summarize this codebase",
+    "Which files handle data or database logic?",
+  ];
+
   return (
     <div>
 
@@ -2425,11 +2632,13 @@ function Overview({
 
                         <div className="file-name-wrapper">
 
-                          <strong>
-                            {file.file}
+                          <strong title={file.file}>
+                            {getFileDisplayPath(file.file).name}
                           </strong>
 
                           <span>
+                            {getFileDisplayPath(file.file).folder}
+                            {" · "}
                             {getLanguageName(
                               file.extension
                             )}
@@ -2516,6 +2725,17 @@ function Overview({
                       {count} files
                     </span>
 
+                    <span className="language-bar" aria-hidden="true">
+                      <i
+                        style={{
+                          width: `${Math.max(
+                            6,
+                            Math.round((count / languageList[0][1]) * 100)
+                          )}%`,
+                        }}
+                      ></i>
+                    </span>
+
                   </div>
                 )
               )
@@ -2550,14 +2770,15 @@ function Overview({
           </div>
         </div>
         <div className="overview-health-items">
-          <span>✓ AST Analysis Complete</span>
-          <span>✓ Code Entities Indexed</span>
-          <span>✓ Semantic Index Ready</span>
-          <span>✓ Dependency Mapping Complete</span>
+          {healthChecks.map((check) => (
+            <span className={check.done ? "" : "health-pending"} key={check.label}>
+              {check.done ? "✓" : "○"} {check.label}
+            </span>
+          ))}
         </div>
         <div className="overview-health-coverage">
-          <div><span>Analysis Coverage</span><strong>100%</strong></div>
-          <div className="overview-health-bar"><i></i></div>
+          <div><span>Analysis Coverage</span><strong>{healthPercent}%</strong></div>
+          <div className="overview-health-bar"><i style={{ width: `${healthPercent}%` }}></i></div>
           <small>{statistics?.source_files || 0} files analyzed · {totalEntities} entities discovered · {vectorCount} vectors</small>
         </div>
       </div>
@@ -2580,6 +2801,32 @@ function Overview({
           </div>
         </div>
       )}
+
+      <div className="overview-suggestions panel">
+        <div className="panel-header">
+          <div>
+            <span className="eyebrow">START A CONVERSATION</span>
+            <h3>Try asking RepoMind</h3>
+            <p>One click sends the question to Ask RepoMind, grounded in this repository.</p>
+          </div>
+        </div>
+        <div className="prompt-chips overview-suggestion-chips">
+          {suggestedQuestions.map((suggestedQuestion) => (
+            <button
+              className="prompt-chip"
+              key={suggestedQuestion}
+              type="button"
+              onClick={() =>
+                onAskQuestion
+                  ? onAskQuestion(suggestedQuestion)
+                  : onAsk()
+              }
+            >
+              {suggestedQuestion}
+            </button>
+          ))}
+        </div>
+      </div>
 
       {/* QUICK ACTIONS */}
 
@@ -2719,8 +2966,14 @@ function FilesView({
   selectedFile,
   fileContent,
   fileLoading,
-  fileError
+  fileError,
+  highlightLines
 }) {
+  const [fileFilter, setFileFilter] = useState("");
+  const filteredFiles = files.filter((file) =>
+    file.file.toLowerCase().includes(fileFilter.trim().toLowerCase())
+  );
+
   return (
     <div className="content-panel">
 
@@ -2771,6 +3024,27 @@ function FilesView({
 
           </div>
 
+          <div className="file-filter">
+            <span aria-hidden="true">⌕</span>
+            <input
+              type="text"
+              value={fileFilter}
+              onChange={(event) => setFileFilter(event.target.value)}
+              placeholder="Filter files by name or folder…"
+              aria-label="Filter files"
+            />
+            {fileFilter && (
+              <button
+                type="button"
+                className="file-filter-clear"
+                onClick={() => setFileFilter("")}
+                aria-label="Clear filter"
+              >
+                ×
+              </button>
+            )}
+          </div>
+
           <div className="file-list">
 
             {files.length === 0 ? (
@@ -2779,9 +3053,15 @@ function FilesView({
                 No files found.
               </div>
 
+            ) : filteredFiles.length === 0 ? (
+
+              <div className="empty-state">
+                No files match “{fileFilter}”.
+              </div>
+
             ) : (
 
-              files.map(
+              filteredFiles.map(
                 (file, index) => (
                   <div
                     className="file-item"
@@ -2811,11 +3091,13 @@ function FilesView({
 
                       <div className="file-name-wrapper">
 
-                        <strong>
-                          {file.file}
+                        <strong title={file.file}>
+                          {getFileDisplayPath(file.file).name}
                         </strong>
 
                         <span>
+                          {getFileDisplayPath(file.file).folder}
+                          {" · "}
                           {getLanguageName(
                             file.extension
                           )}
@@ -2857,6 +3139,7 @@ function FilesView({
                         fileError={fileError}
                         getFileIcon={getFileIcon}
                         getLanguageName={getLanguageName}
+                        highlightLines={highlightLines}
                       />
                     )}
                   </div>
@@ -2881,8 +3164,24 @@ function FileCodeViewer({
   fileLoading,
   fileError,
   getFileIcon,
-  getLanguageName
+  getLanguageName,
+  highlightLines
 }) {
+  const codeRef = useRef(null);
+
+  useEffect(() => {
+    if (!highlightLines || !codeRef.current) {
+      return;
+    }
+
+    const target = codeRef.current.querySelector(".code-line.highlighted");
+
+    if (target) {
+      codeRef.current.scrollTop =
+        target.offsetTop - codeRef.current.clientHeight / 2;
+    }
+  }, [highlightLines, fileContent]);
+
   return (
     <div className="code-viewer panel">
 
@@ -2908,6 +3207,8 @@ function FileCodeViewer({
 
         </div>
 
+        <CopyButton text={fileContent} label="Copy code" />
+
       </div>
 
       {fileLoading && (
@@ -2924,9 +3225,33 @@ function FileCodeViewer({
       )}
 
       {!fileLoading && !fileError && (
-        <pre className="code-block">
-          <code>{fileContent}</code>
-        </pre>
+        highlightLines ? (
+          <pre className="code-block" ref={codeRef}>
+            {fileContent.split(/\r?\n/).map((line, index) => {
+              const lineNumber = index + 1;
+              const active =
+                lineNumber >= highlightLines.start &&
+                lineNumber <= highlightLines.end;
+
+              return (
+                <span
+                  className={active ? "code-line highlighted" : "code-line"}
+                  key={lineNumber}
+                >
+                  <span className="code-line-number">
+                    {String(lineNumber).padStart(3, " ")}
+                  </span>
+                  {line || " "}
+                  {"\n"}
+                </span>
+              );
+            })}
+          </pre>
+        ) : (
+          <pre className="code-block">
+            <code>{fileContent}</code>
+          </pre>
+        )
       )}
 
     </div>
@@ -3064,8 +3389,8 @@ function EntityView({
                         "Unnamed entity"}
                     </strong>
 
-                    <span>
-                      {entity.file}
+                    <span title={entity.file}>
+                      {`${getFileDisplayPath(entity.file).folder}/${getFileDisplayPath(entity.file).name}`}
                     </span>
 
                   </div>
@@ -3108,8 +3433,7 @@ function EntityView({
 function AskView({
   question,
   setQuestion,
-  answer,
-  sources,
+  messages,
   loading,
   onAsk,
   onOpenFile
@@ -3194,43 +3518,58 @@ function AskView({
                 !question.trim()
               }
             >
-              {loading
-                ? "Thinking..."
-                : "Ask RepoMind →"}
+              {loading ? (
+                <>
+                  <span className="button-spinner" aria-hidden="true"></span>
+                  Thinking...
+                </>
+              ) : (
+                "Ask RepoMind →"
+              )}
             </button>
 
           </div>
 
         </div>
 
-        {answer && (
-          <div className="ai-answer panel">
+        {messages.length > 0 && (
+          <div className="chat-thread">
+            {messages.map((message, index) => (
+              message.role === "user" ? (
+                <div className="chat-message user-message" key={`user-${index}`}>
+                  <span className="chat-speaker">YOU</span>
+                  <p>{message.text}</p>
+                </div>
+              ) : (
+                <div key={`assistant-${index}`}>
+                  <div className="ai-answer panel">
 
-            <div className="panel-header">
+                    <div className="panel-header">
 
-              <div>
+                      <div>
 
-                <span className="eyebrow">
-                  AI RESPONSE
-                </span>
+                        <span className="eyebrow">
+                          AI RESPONSE
+                        </span>
 
-                <h3>
-                  RepoMind Answer
-                </h3>
+                        <h3>
+                          RepoMind Answer
+                        </h3>
 
-              </div>
+                      </div>
 
-            </div>
+                      <CopyButton text={message.text} label="Copy answer" />
 
-            <div className="answer-content">
-              {answer}
-            </div>
+                    </div>
 
-          </div>
-        )}
+                    <div className="answer-content">
+                      <FormattedAnswer text={message.text} />
+                    </div>
 
-        {sources.length > 0 && (
-          <div className="panel">
+                  </div>
+
+        {message.sources?.length > 0 && (
+          <div className="panel chat-sources">
 
             <div className="panel-header">
 
@@ -3250,27 +3589,28 @@ function AskView({
 
             <div className="source-list">
 
-              {sources.map(
+              {message.sources.map(
                 (source, index) => (
                   <button
                     className="source-card"
                     key={index}
                     onClick={() =>
-                      onOpenFile({
-                        file:
-                          source.file,
-                        extension:
-                          getExtension(
-                            source.file
-                          )
-                      })
+                      onOpenFile(
+                        {
+                          file: source.file,
+                          extension: getExtension(source.file),
+                        },
+                        source.start > 0
+                          ? { start: source.start, end: source.end }
+                          : null
+                      )
                     }
                   >
 
                     <div className="source-header">
 
-                      <strong>
-                        {source.file}
+                      <strong title={source.file}>
+                        {getFileDisplayPath(source.file).name}
                       </strong>
 
                       <span>
@@ -3285,6 +3625,9 @@ function AskView({
 
                     <span>
                       {source.type}
+                      {source.start
+                        ? ` · lines ${source.start}–${source.end}`
+                        : ""}
                     </span>
 
                     <pre>
@@ -3297,6 +3640,18 @@ function AskView({
 
             </div>
 
+          </div>
+        )}
+                </div>
+              )
+            ))}
+
+            {loading && (
+              <div className="chat-message assistant-message">
+                <span className="chat-speaker">REPOMIND AI</span>
+                <div className="code-loading">Thinking…</div>
+              </div>
+            )}
           </div>
         )}
 
@@ -3372,7 +3727,14 @@ function SearchView({
               onClick={onSearch}
               disabled={loading || !query.trim()}
             >
-              {loading ? "Searching..." : "Send to RepoMind →"}
+              {loading ? (
+                <>
+                  <span className="button-spinner" aria-hidden="true"></span>
+                  Searching...
+                </>
+              ) : (
+                "Send to RepoMind →"
+              )}
             </button>
           </div>
         </div>
@@ -3386,8 +3748,13 @@ function SearchView({
           </div>
           {answer && (
             <div className="chat-message assistant-message">
-              <span className="chat-speaker">REPOMIND AI</span>
-              <div className="answer-content">{answer}</div>
+              <div className="answer-actions">
+                <span className="chat-speaker">REPOMIND AI</span>
+                <CopyButton text={answer} label="Copy answer" />
+              </div>
+              <div className="answer-content">
+                <FormattedAnswer text={answer} />
+              </div>
             </div>
           )}
         </div>
@@ -3441,21 +3808,22 @@ function SearchView({
                   className="source-card"
                   key={index}
                   onClick={() =>
-                    onOpenFile({
-                      file:
-                        result.file,
-                      extension:
-                        getExtension(
-                          result.file
-                        )
-                    })
+                    onOpenFile(
+                      {
+                        file: result.file,
+                        extension: getExtension(result.file),
+                      },
+                      result.start > 0
+                        ? { start: result.start, end: result.end }
+                        : null
+                    )
                   }
                 >
 
                   <div className="source-header">
 
-                    <strong>
-                      {result.file}
+                    <strong title={result.file}>
+                      {getFileDisplayPath(result.file).name}
                     </strong>
 
                     <span>
@@ -3470,6 +3838,9 @@ function SearchView({
 
                   <span>
                     {result.type}
+                    {result.start
+                      ? ` · lines ${result.start}–${result.end}`
+                      : ""}
                   </span>
 
                   <pre>
@@ -3494,7 +3865,6 @@ function CodeAnalysisView({
   type,
   files,
   selectedFile,
-  onOpenFile,
   onSelectFile,
   fileContent,
   fileLoading,
@@ -3527,11 +3897,16 @@ function CodeAnalysisView({
           onClick={onRun}
           disabled={loading}
         >
-          {loading
-            ? "Analyzing..."
-            : isBugMode
-              ? "Detect Bugs →"
-              : "Suggest Improvements →"}
+          {loading ? (
+            <>
+              <span className="button-spinner" aria-hidden="true"></span>
+              Analyzing...
+            </>
+          ) : isBugMode ? (
+            "Detect Bugs →"
+          ) : (
+            "Suggest Improvements →"
+          )}
         </button>
       </div>
 
@@ -3664,6 +4039,11 @@ function CodeAnalysisView({
 }
 
 function AnalysisFilePicker({ files, selectedFile, onSelectFile, heading, description }) {
+  const [pickerFilter, setPickerFilter] = useState("");
+  const filteredFiles = files.filter((file) =>
+    file.file.toLowerCase().includes(pickerFilter.trim().toLowerCase())
+  );
+
   return (
     <div className="analysis-files panel">
       <div className="panel-header">
@@ -3673,14 +4053,37 @@ function AnalysisFilePicker({ files, selectedFile, onSelectFile, heading, descri
         </div>
         <span className="analysis-file-count">{files.length} files</span>
       </div>
+      <div className="file-filter analysis-file-filter">
+        <span aria-hidden="true">⌕</span>
+        <input
+          type="text"
+          value={pickerFilter}
+          onChange={(event) => setPickerFilter(event.target.value)}
+          placeholder="Filter files by name or folder…"
+          aria-label="Filter files"
+        />
+        {pickerFilter && (
+          <button
+            type="button"
+            className="file-filter-clear"
+            onClick={() => setPickerFilter("")}
+            aria-label="Clear filter"
+          >
+            ×
+          </button>
+        )}
+      </div>
       <div className="analysis-file-list">
-        {files.map((file) => (
+        {filteredFiles.length === 0 && (
+          <div className="empty-state">No files match “{pickerFilter}”.</div>
+        )}
+        {filteredFiles.map((file) => (
           <button
             className={selectedFile?.file === file.file ? "selected" : ""}
             key={file.file}
             onClick={() => onSelectFile(file)}
           >
-            <span>{file.file}</span>
+            <span title={file.file}>{getFileDisplayPath(file.file).name}</span>
             <small>{file.function_count || 0} functions · {file.import_count || 0} imports</small>
           </button>
         ))}
@@ -3734,8 +4137,13 @@ function ExplainView({
   fileLoading,
   fileError,
   files,
-  onSelectFile
+  onSelectFile,
+  onAskAboutFile
 }) {
+  const [explainFilter, setExplainFilter] = useState("");
+  const filteredExplainFiles = files.filter((file) =>
+    file.file.toLowerCase().includes(explainFilter.trim().toLowerCase())
+  );
   const explanation = selectedFile
     ? getFileExplanation(selectedFile, fileContent)
     : "Select a source file to see a plain-language explanation of what it contains and how it fits into the repository.";
@@ -3776,9 +4184,30 @@ function ExplainView({
 
           </div>
 
+          <div className="file-filter">
+            <span aria-hidden="true">⌕</span>
+            <input
+              type="text"
+              value={explainFilter}
+              onChange={(event) => setExplainFilter(event.target.value)}
+              placeholder="Filter files by name or folder…"
+              aria-label="Filter files"
+            />
+            {explainFilter && (
+              <button
+                type="button"
+                className="file-filter-clear"
+                onClick={() => setExplainFilter("")}
+                aria-label="Clear filter"
+              >
+                ×
+              </button>
+            )}
+          </div>
+
           <div className="file-list">
 
-            {files
+            {filteredExplainFiles
               .slice(0, 50)
               .map(
                 (file, index) => (
@@ -3807,11 +4236,13 @@ function ExplainView({
 
                       <div className="file-name-wrapper">
 
-                        <strong>
-                          {file.file}
+                        <strong title={file.file}>
+                          {getFileDisplayPath(file.file).name}
                         </strong>
 
                         <span>
+                          {getFileDisplayPath(file.file).folder}
+                          {" · "}
                           {file.function_count ||
                             0}{" "}
                           functions ·{" "}
@@ -3906,6 +4337,15 @@ function ExplainView({
               <div className="file-explanation">
                 <span className="eyebrow">PLAIN-LANGUAGE EXPLANATION</span>
                 <p>{explanation}</p>
+                {onAskAboutFile && (
+                  <button
+                    type="button"
+                    className="copy-button explain-ai-button"
+                    onClick={() => onAskAboutFile(selectedFile)}
+                  >
+                    ✦ Ask AI about this file
+                  </button>
+                )}
               </div>
 
               <pre className="code-block">
@@ -4162,7 +4602,7 @@ function getFileExplanation(file, content = "") {
     `${imports} import${imports === 1 ? "" : "s"}`
   ].join(", ");
 
-  return `${file.file} is a ${language} source file. It is about ${lines || "an unknown number of"} lines long and contains ${structure}. In simple terms, this file is one focused part of the repository: its functions and classes provide the behavior, while its imports connect that behavior to other modules. Use the source below to see the exact step-by-step implementation.`;
+  return `${getFileDisplayPath(file.file).name} is a ${language} source file. It is about ${lines || "an unknown number of"} lines long and contains ${structure}. In simple terms, this file is one focused part of the repository: its functions and classes provide the behavior, while its imports connect that behavior to other modules. Use the source below to see the exact step-by-step implementation.`;
 }
 
 function getFolderGroups(files) {
@@ -4170,8 +4610,14 @@ function getFolderGroups(files) {
 
   files.forEach((file) => {
     const parts = file.file.split(/[\\/]/).filter(Boolean);
-    const repositoryIndex = parts.findIndex((part) => part === "AI_Recruitment_Copilot");
-    const group = parts[repositoryIndex + 1] || parts[0] || "root";
+    const normalizedParts = parts.map((part) => part.toLowerCase());
+    const repositoriesIndex = normalizedParts.lastIndexOf("repositories");
+    const group =
+      repositoriesIndex >= 0
+        ? parts[repositoriesIndex + 2] || "root"
+        : parts.length > 2
+          ? parts[1]
+          : "root";
     groups[group] = (groups[group] || 0) + 1;
   });
 
@@ -4235,6 +4681,20 @@ function getArchitectureLayerId(filePath) {
 
 function getArchitectureFileName(filePath) {
   return filePath.split(/[\\/]/).pop() || filePath;
+}
+
+// Display helper: "C:\...\backend\app\main.py" -> { name: "main.py", folder: "backend / app" }
+function getFileDisplayPath(filePath = "") {
+  const parts = String(filePath || "").split(/[\\/]/).filter(Boolean);
+
+  if (parts.length === 0) {
+    return { name: "File", folder: "" };
+  }
+
+  return {
+    name: parts[parts.length - 1],
+    folder: parts.slice(0, -1).slice(-2).join(" / ") || "root",
+  };
 }
 
 function getArchitectureExplanation(repository, folders, sourceFiles, imports) {

@@ -6,3 +6,4 @@ repositories/
 vector_db/
 .vscode/
 backend/.venv/
+backend/venv_old_backup/
