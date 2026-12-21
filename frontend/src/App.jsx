@@ -68,22 +68,33 @@ function App() {
     window.scrollTo({ top: 0, left: 0, behavior: "auto" });
   }, []);
 
-  // Real backend connectivity: ping the existing root route, then re-check.
+  // Real backend connectivity: ping /health, then re-check.
+  // Free hosting sleeps when idle and takes ~30-60s to wake, so keep
+  // retrying in "checking" for up to ~2 minutes before showing Offline.
   useEffect(() => {
     let cancelled = false;
+    let failedAttempts = 0;
 
     const checkBackend = async () => {
       try {
-        const response = await fetch(`${API_BASE}/health`, { cache: "no-store" });
+        const response = await fetch(`${API_BASE}/health`, {
+          cache: "no-store",
+          signal: AbortSignal.timeout(45000),
+        });
         const data = await response.json().catch(() => ({}));
         if (!cancelled) {
-          setBackendStatus(
-            response.ok && data.success ? "connected" : "disconnected"
-          );
+          if (response.ok && data.success) {
+            failedAttempts = 0;
+            setBackendStatus("connected");
+          } else {
+            failedAttempts += 1;
+            setBackendStatus(failedAttempts >= 6 ? "disconnected" : "checking");
+          }
         }
       } catch {
         if (!cancelled) {
-          setBackendStatus("disconnected");
+          failedAttempts += 1;
+          setBackendStatus(failedAttempts >= 6 ? "disconnected" : "checking");
         }
       }
     };
@@ -1242,7 +1253,7 @@ function App() {
             {backendStatus === "connected"
               ? "Backend Connected"
               : backendStatus === "checking"
-                ? "Connecting…"
+                ? "Waking backend…"
                 : "Backend Offline"}
 
           </div>
@@ -1620,7 +1631,7 @@ function App() {
             {backendStatus === "connected"
               ? "Repository Ready"
               : backendStatus === "checking"
-                ? "Checking backend…"
+                ? "Waking backend…"
                 : "Backend Offline"}
 
           </div>

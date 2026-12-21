@@ -13,6 +13,8 @@ services:
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
     healthCheckPath: /health
+    # Auto-deploy: every push to main redeploys backend + frontend.
+    autoDeployTrigger: commit
     envVars:
       - key: GROQ_API_KEY
         sync: false # set in the Render dashboard, never commit secrets
